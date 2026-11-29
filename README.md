@@ -1,8 +1,7 @@
 # agy-bridge
 
-Skill de Claude Code que delega trabajo al CLI de Antigravity (`agy`, Gemini). `agy` corre
-en su propio sandbox, ve de verdad las imágenes que escribe y busca en internet mejor.
-Claude diseña, verifica y sintetiza; `agy` ejecuta.
+Skill de Claude Code que delega trabajo al CLI de Antigravity (`agy`, modelos Gemini). Claude
+diseña, verifica y sintetiza; `agy` ejecuta. Funciona en Linux y Windows (Python 3.8+).
 
 ## Instalación
 
@@ -10,37 +9,55 @@ Claude diseña, verifica y sintetiza; `agy` ejecuta.
 git clone <url-de-este-repo> ~/.claude/skills/agy-bridge
 ```
 
-Nada que editar tras clonar. `SKILL.md` resuelve las rutas con `${CLAUDE_SKILL_DIR}` y
-`bridge.py` deriva el proyecto del directorio actual, nunca de su propia ubicación: la
-skill es portable entre máquinas y nombres de usuario.
-
-En Windows la ruta es `C:\Users\<usuario>\.claude\skills\agy-bridge`.
+En Windows la ruta es `C:\Users\<usuario>\.claude\skills\agy-bridge`. Nada que editar tras
+clonar: `SKILL.md` usa `${CLAUDE_SKILL_DIR}` y `bridge.py` toma el proyecto del directorio
+actual.
 
 ## Requisitos que no viajan en el repo
 
-- **El binario `agy` instalado y autenticado.** Las credenciales viven en
-  `~/.gemini/oauth_creds.json`, que es local a cada máquina: hay que iniciar sesión allá.
-- **`python` o `python3` en el PATH**, tal como lo declara `allowed-tools` en `SKILL.md`.
-  Si en la máquina solo existe como `py`, la skill no se dispara.
+- **`agy` instalado y con sesión iniciada** en esa máquina. Se busca en el PATH y, en Windows,
+  en `%LOCALAPPDATA%\agy\bin\agy.exe`.
+- **`python`, `python3` o `py` en el PATH**, como declara `allowed-tools` en `SKILL.md`.
 
-## Aviso de seguridad
+## Configuración
 
-`bridge.py` invoca `agy` con `--dangerously-skip-permissions`, porque en modo headless no
-hay nadie que apruebe. **El único freno es un hook `PreToolUse`** declarado en un
-`hooks.json` de Antigravity: en el `.agents/` del proyecto, o en `~/.gemini/config/` para
-que aplique a todos.
+| Variable | Por defecto | Qué cambia |
+|---|---|---|
+| `AGY_BRIDGE_MODEL` | `gemini-4-hydrogen` | Modelo |
+| `AGY_BRIDGE_EFFORT` | `high` | Esfuerzo de razonamiento |
+| `AGY_BRIDGE_PERMISSIONS` | `skip` | `skip` (`--dangerously-skip-permissions`) o `auto` (modo Auto de agy) |
+| `AGY_BRIDGE_LOG_MODE` | `user` | `user`: brief y respuesta; `developer`: además JSON crudo, stderr y comando |
+| `AGY_BRIDGE_LOG_KEEP` | `50` | Llamadas que se conservan por proyecto |
+| `AGY_BRIDGE_HOME` | ver abajo | Carpeta de estado y bitácora |
 
-En una máquina recién clonada, sin ese hook, `agy` corre sin ningún freno. El puente avisa
-con `[AGY_NO_GUARDIAN]` por consola, pero avisa **después** de que ya invocaste. El
-guardián se distribuye aparte de este repositorio.
+Cada opción tiene su bandera equivalente por llamada (`--model`, `--effort`, `--permissions`,
+`--log-mode`).
+
+## Dónde guarda las cosas
+
+Nada dentro del proyecto. Estado de hilos y bitácora van a `%LOCALAPPDATA%\agy-bridge` en
+Windows y a `~/.local/state/agy-bridge` en Linux (o `$XDG_STATE_HOME`), en una subcarpeta por
+proyecto (`projects/<nombre>-<hash>/`, con `project.txt` indicando la ruta). `bridge.py --list`
+la muestra. Los hilos creados con versiones anteriores en `<proyecto>/.agy_state/` se siguen
+pudiendo retomar; esa carpeta ya no se escribe y puede borrarse.
+
+## Permisos
+
+Con `skip` (por defecto), `agy` actúa sin pedir permiso y sin sandbox; el único freno es un hook
+`PreToolUse` de Antigravity, y el bridge avisa con `[AGY_NO_GUARDIAN]` si no lo encuentra. Con
+`auto`, `agy` hace lo que su modo Auto considera seguro y deniega el resto; el bridge lo reporta
+con `[AGY_DENIED]` y salida 1. En Linux el modo Auto encierra los comandos en un sandbox; en
+Windows no está comprobado.
 
 ## Señales que devuelve
 
 | Señal | Significado |
 |---|---|
-| `[AGY_THREAD]` | Hilo, ID y si fue nuevo o retomado |
-| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. `[AGY_METRICS]` es el acumulado de la conversación; `[AGY_DELTA]` es lo de esta llamada (`n/d` si no hay registro previo del hilo) |
+| `[AGY_THREAD]` | Hilo, ID, nuevo o retomado, modelo y permisos |
+| `[AGY_METRICS]` | Consumo acumulado de la conversación |
+| `[AGY_DELTA]` | Consumo y tiempo de esta llamada |
+| `[AGY_LOG]` | Archivos de la bitácora de esta llamada |
 | `[AGY_WARNING]` | El hilo no quedó fijado |
-| `[AGY_NO_GUARDIAN]` | No hay hook: `agy` corre sin freno |
+| `[AGY_NO_GUARDIAN]` | Modo `skip` sin hook |
 | `[AGY_FAILED]` | No completó la tarea |
 | `[AGY_DENIED]` | Acción denegada o respuesta vacía, aunque `agy` reporte SUCCESS |

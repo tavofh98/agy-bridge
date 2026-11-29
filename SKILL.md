@@ -1,113 +1,118 @@
 ---
 name: agy-bridge
-description: Usa esta skill para delegar trabajo a `agy` (el CLI de Antigravity, Gemini) siempre que el usuario nombre agy, Gemini o Antigravity, pida una segunda opinión o una crítica de un plan, un diseño o un análisis, necesite investigar en internet, o encargue trabajo mecánico y voluminoso sobre muchos archivos: análisis de datos, barridos, refactores repetitivos. Úsala aunque no pida delegar explícitamente. Lo que se delega no ocupa el contexto de esta conversación y los entregables quedan en disco.
-allowed-tools: Bash(python ${CLAUDE_SKILL_DIR}/scripts/bridge.py *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/bridge.py *)
+description: Delega una tarea a `agy` (CLI de Antigravity, modelos Gemini). Úsala cuando el usuario nombre agy, Gemini o Antigravity o pida delegar; cuando quiera una segunda opinión independiente sobre un plan o un análisis; para una investigación web en paralelo a la tuya; o para trabajo mecánico y voluminoso sobre muchos archivos. No la uses para tareas cortas que harías en pocos pasos.
+allowed-tools: Bash(python ${CLAUDE_SKILL_DIR}/scripts/bridge.py *), Bash(python3 ${CLAUDE_SKILL_DIR}/scripts/bridge.py *), Bash(py ${CLAUDE_SKILL_DIR}/scripts/bridge.py *)
 ---
 
 # Puente hacia agy
 
-`agy` es el CLI de Antigravity (Gemini). Corre en su propio sandbox, así que su trabajo no
-consume el contexto de esta conversación y los entregables quedan en disco. **Tú diseñas,
-verificas y sintetizas; él ejecuta.**
+`agy` ejecuta en su propia sesión: su trabajo no ocupa tu contexto y los entregables quedan en
+disco. **Tú diseñas, verificas y sintetizas; él ejecuta.** Si redactar el brief cuesta más que
+hacer la tarea, hazla tú.
 
-Delegar cuesta el arranque del binario y el rato de redactar el encargo. Si escribir el brief
-cuesta más que hacer la tarea, hazla tú.
+## Cuándo conviene
+
+- Trabajo mecánico y voluminoso: barridos de muchos archivos, refactores repetitivos, análisis
+  de datos con scripts.
+- Segunda opinión: que critique un plan o un análisis sin ver tu razonamiento.
+- Investigación web en paralelo: Gemini busca con Google y a veces encuentra fuentes que tú no.
+  Lánzalo como búsqueda complementaria a la tuya, no como sustituto, y contrasta lo que traiga.
 
 ## Invocación
+
+Escribe el brief en un archivo y pásalo con `--brief-file`:
 
 ```bash
 python ${CLAUDE_SKILL_DIR}/scripts/bridge.py --brief-file <ruta/brief.md>
 ```
 
-| Qué | Bandera |
+| Qué | Opción |
 |---|---|
 | Seguir el hilo activo | `--continue` |
 | Hilo con nombre (líneas paralelas) | `--thread <nombre>` |
 | Retomar por ID de conversación | `--id <uuid>` |
-| Ver los hilos del proyecto | `--list` |
+| Ver los hilos del proyecto y dónde está la bitácora | `--list` |
 | Trabajar sobre otro proyecto | `--project <ruta>` |
-| Leer el brief de un archivo | `--brief-file <ruta>` |
 | Otro modelo (por defecto `gemini-4-hydrogen`) | `--model <id>` (lista: `agy models`) |
 | Otro esfuerzo (por defecto `high`) | `--effort low\|medium\|high\|xhigh\|max` |
+| Permisos (por defecto `skip`) | `--permissions skip\|auto` |
+| Bitácora completa (por defecto `user`) | `--log-mode developer` |
 
-El modelo y el esfuerzo por defecto se cambian con las variables `AGY_BRIDGE_MODEL` y
-`AGY_BRIDGE_EFFORT`. Un id con sufijo (`gemini-4-neon-high`) ya fija el esfuerzo.
+Sin `--project`, el proyecto es el directorio actual: es el workspace de `agy` y las rutas del
+brief se resuelven desde ahí. Una opción desconocida da error y salida 2.
 
-Sin `--project`, el proyecto es el **directorio actual**: es lo que se declara a `agy` como
-workspace y donde se guarda el estado. Las rutas de la instrucción se resuelven desde ahí. Una
-opción desconocida da error y salida 2, en vez de colarse como texto del brief.
+Elige el modelo por la tarea: Hydrogen para lo procedimental; un modelo más capaz (por ejemplo
+`gemini-4-neon`) solo si la tarea exige análisis profundo. Los valores por defecto de cada
+máquina se fijan con `AGY_BRIDGE_MODEL`, `AGY_BRIDGE_EFFORT`, `AGY_BRIDGE_PERMISSIONS` y
+`AGY_BRIDGE_LOG_MODE`.
 
-Escribe el brief en un archivo y pásalo con `--brief-file` (o redirige la entrada estándar con
-`< brief.md`). El bridge se lo entrega a `agy` por la entrada estándar: no hay límite de largo de
-línea de comandos (unos 32 000 caracteres en Windows) y el brief no aparece en la lista de
-procesos. Cada llamada guarda en `.agy_state/bitacora/` el brief (`*.brief.md`) junto a la
-respuesta (`*.json`).
+## Permisos
 
-## Riesgo: agy corre sin supervisión
+- `skip` pasa `--dangerously-skip-permissions`: `agy` actúa sin pedir permiso y sin sandbox. El
+  único freno sería un hook `PreToolUse` de Antigravity; `[AGY_NO_GUARDIAN]` avisa si no hay.
+- `auto` usa el modo Auto de `agy`: decide solo lo seguro y, como en headless nadie aprueba,
+  deniega el resto y corta el turno. El bridge lo reporta como `[AGY_DENIED]`.
 
-`bridge.py` invoca `agy` en modo headless con `--dangerously-skip-permissions`, porque en
-headless no hay nadie que apruebe nada. El único freno es un hook `PreToolUse`, declarado en
-el `.agents/` del proyecto o en `~/.gemini/config/`, ya sea en un `hooks.json` suelto o dentro
-de un plugin (`plugins/<nombre>/hooks.json`). La señal `[AGY_NO_GUARDIAN]` avisa cuando no hay
-ninguno. Comprueba que el archivo exista y declare un `PreToolUse`, no que `agy` lo haya
-cargado: un plugin desactivado cuenta igual.
-
-Eso gobierna cómo se redacta el brief: una vez enviado, `agy` no se detiene a pedir permiso a
-mitad de camino.
+En cualquiera de los dos, declara **solo lectura** en tareas de análisis u opinión, y confirma
+con el usuario antes de delegar algo destructivo.
 
 ## Cómo escribir el brief
 
-El brief es lo único que `agy` recibe. No ve esta conversación ni puede pedirte aclaraciones
-mientras trabaja, así que tiene que bastarse solo:
+`agy` no ve esta conversación ni puede preguntarte nada: el brief es todo lo que sabe. Casi
+todos los malos resultados vienen de un brief con datos equivocados o incompletos, así que
+separa lo comprobado de lo que crees:
 
 ```
-Objetivo: qué hay que averiguar o construir.
-Archivos: las rutas concretas que debe mirar.
-Restricciones: solo lectura; dónde guardar los scripts y los entregables.
-Devuelve: qué formato esperas de vuelta.
+Objetivo: qué hay que averiguar o construir, y para qué.
+Hechos verificados: cada uno con su fuente (ruta de archivo, comando, URL).
+Supuestos: lo que crees pero no comprobaste. Pide que los verifique antes de usarlos.
+Archivos: rutas concretas que debe leer. No resumas su contenido de memoria: da la ruta.
+Restricciones: solo lectura o qué puede modificar; dónde guardar scripts y entregables.
+Devuelve: formato de la respuesta.
 ```
 
-Por el riesgo de la sección anterior, declara **solo lectura** de forma explícita en tareas de
-análisis o de opinión, y confirma con el usuario antes de delegar cualquier cosa destructiva.
+Pide que sea concreto y crítico, que responda `NO SÉ` antes que inferir y que, en
+investigación, dé la URL y la cita textual de cada afirmación.
 
-Como solo ves el resumen final y nunca su razonamiento intermedio, pide que sea concreto y
-crítico en vez de complaciente, y que responda `NO SÉ` antes que inferir. En investigación,
-exige la URL y la cita textual que sustenta cada afirmación: es lo único que te permite
-verificar después sin repetir la búsqueda.
+## Al recibir la respuesta
 
-Reparte así el trabajo de investigación: `agy` descubre y recopila las fuentes; para verificar
-una URL que ya tienes, baja la página tú y compruébalo sobre el texto crudo.
+1. Lee la respuesta y abre los entregables en disco; el resumen no los sustituye.
+2. Si algo está mal, relee primero el brief (`*.brief.md` en la bitácora): ¿tenía los datos
+   correctos y completos?
+3. Si el error venía del brief, corrígelo y relanza (`--continue` o un hilo nuevo). Si el brief
+   era correcto, el error es de `agy`: dilo así al usuario.
+4. Verifica tú las afirmaciones que vayas a usar; no repitas sus conclusiones sin contrastarlas.
 
-## Hilos
+## Hilos y bitácora
 
-`--continue` retoma la conversación del hilo (sin `--thread`, opera sobre `principal`). Usa
-hilos con nombre para líneas de trabajo que no deben contaminarse entre sí. Abre uno nuevo,
-con brief compacto, cuando cambie la naturaleza del trabajo.
+`--continue` retoma la conversación del hilo (sin `--thread`, `principal`). Usa hilos con nombre
+para líneas de trabajo que no deben mezclarse, y abre uno nuevo cuando cambie la naturaleza del
+trabajo.
 
-Para releer un bloque anterior, lee su JSON en `<proyecto>/.agy_state/bitacora/` en vez de
-retomar el hilo: así no reinyectas todo el historial.
+Estado y bitácora viven fuera del proyecto (`--list` muestra la carpeta): en Windows bajo
+`%LOCALAPPDATA%\agy-bridge`, en Linux bajo `~/.local/state/agy-bridge`. Cada llamada guarda el
+brief (`*.brief.md`) y la respuesta con su resumen (`*.response.md`); en modo `developer`,
+además el JSON crudo, el stderr y el comando. Se conservan las últimas 50 llamadas por proyecto
+(`AGY_BRIDGE_LOG_KEEP`). Para releer un resultado anterior, lee su archivo en vez de retomar el
+hilo.
 
 ## Entregables
 
-Los entregables viven en disco y el resumen que vuelve por el canal no los sustituye, así que
-dile dónde guardarlos. Pide también que cada bloque analítico guarde el script que lo generó:
-con eso puedes reproducirlo o corregirlo sin rehacer el análisis entero.
-
-Para gráficos, pide dos verificaciones a su cargo: que aplique el verificador de layout del
-proyecto si existe, y que abra el PNG y confirme que se lee. Ninguna sustituye a la tuya —
-después abre tú el artefacto y juzga si sostiene el argumento.
+Dile dónde guardarlos y pide que cada bloque analítico guarde el script que lo generó, para
+reproducirlo o corregirlo sin rehacer todo.
 
 ## Señales de vuelta
 
 | Señal | Significado |
 |---|---|
-| `[AGY_THREAD]` | Hilo, ID y si fue nuevo o retomado |
-| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. `[AGY_METRICS]` es el acumulado de la conversación; `[AGY_DELTA]` es lo de esta llamada (`n/d` si no hay registro previo del hilo) |
-| `[AGY_WARNING]` | El hilo no quedó fijado |
-| `[AGY_NO_GUARDIAN]` | No hay hook que frene a `agy`. Es un aviso, no un error |
-| `[AGY_FAILED]` + salida 1 | No completó la tarea |
-| `[AGY_DENIED]` + salida 1 | `agy` dijo SUCCESS pero denegó una acción o devolvió respuesta vacía: la tarea no está hecha |
+| `[AGY_THREAD]` | Hilo, ID, nuevo o retomado, modelo y permisos |
+| `[AGY_METRICS]` | Consumo acumulado de la conversación |
+| `[AGY_DELTA]` | Consumo y tiempo de esta llamada (`n/d` si no hay registro previo del hilo) |
+| `[AGY_LOG]` | Archivos de la bitácora de esta llamada |
+| `[AGY_WARNING]` | El hilo no quedó fijado o no tenía ID previo |
+| `[AGY_NO_GUARDIAN]` | Modo `skip` sin hook que frene a `agy`. Aviso, no error |
+| `[AGY_FAILED]` + salida 1 | `agy` falló (error, timeout, binario ausente) |
+| `[AGY_DENIED]` + salida 1 | `agy` denegó una acción o devolvió respuesta vacía: la tarea no está hecha |
 
-Ante `[AGY_FAILED]`, haz el trabajo tú mismo y dile al usuario que `agy` falló y por qué. Los
-fallos son deterministas, así que reintentar por delegación repite el mismo resultado. La
-respuesta cruda del último intento queda en la bitácora aunque la ejecución falle.
+Ante `[AGY_FAILED]` o `[AGY_DENIED]`, mira el detalle y la bitácora. Si la causa es el brief o
+los permisos, corrígela y relanza una vez; si no, haz el trabajo tú y dile al usuario qué pasó.
