@@ -40,6 +40,40 @@ LOG_KEEP = int(os.environ.get("AGY_BRIDGE_LOG_KEEP") or 50)  # calls kept per pr
 DEFAULT_TIMEOUT_MIN = os.environ.get("AGY_BRIDGE_TIMEOUT") or "20"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
 EXIT_FAILED, EXIT_DENIED = 1, 3
+MAX_PRINT_CHARS = int(os.environ.get("AGY_BRIDGE_MAX_PRINT") or 6000)  # longer answers print only the summary
+
+# Appended to every brief by the bridge, so the answer format does not depend on the caller.
+RESPONSE_PROTOCOL = """
+
+---
+Formato de la respuesta (lo exige el puente que te llama):
+1. Primera línea, exactamente: `ESTADO: COMPLETO`, o `ESTADO: INCOMPLETO - <motivo>` si algo te
+   bloqueó o no pudiste hacer parte de la tarea.
+2. Después, `## Resumen`: como máximo 5 líneas, empezando por la respuesta directa a la pregunta
+   central del encargo.
+3. Después, el detalle.
+"""
+STATUS_RE = re.compile(r"^\W*ESTADO\W*:\W*(COMPLETO|INCOMPLETO)\b\W*(.*)$", re.IGNORECASE)
+
+
+def parse_status(text: str):
+    """Return ("COMPLETO" | "INCOMPLETO" | None, reason) from the first lines of the answer."""
+    for line in text.splitlines()[:20]:
+        match = STATUS_RE.match(line.strip())
+        if match:
+            return match.group(1).upper(), match.group(2).strip(" -—*`")
+    return None, ""
+
+
+def short_view(text: str) -> str:
+    """Status line and the `## Resumen` section, or the first 1500 characters as a fallback."""
+    lines = text.splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip().lower().startswith("## resumen")), None)
+    if start is None:
+        return text[:1500]
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].startswith("#")), len(lines))
+    head = [line for line in lines[:start] if STATUS_RE.match(line.strip())]
+    return "\n".join(head + lines[start:end]).strip()
 
 
 def state_root() -> pathlib.Path:
@@ -270,7 +304,7 @@ def main() -> int:
     log_base = log_dir / f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}_{'efimero' if is_ephemeral else thread}"
     try:
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_base.with_suffix(".brief.md").write_text(prompt + "\n", encoding="utf-8")
+        log_base.with_suffix(".brief.md").write_text(prompt + RESPONSE_PROTOCOL, encoding="utf-8")
     except OSError:
         pass
 
@@ -279,7 +313,7 @@ def main() -> int:
     try:
         proc = subprocess.run(
             cmd, cwd=str(project), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", input=prompt, timeout=timeout_secs,
+            encoding="utf-8", errors="replace", input=prompt + RESPONSE_PROTOCOL, timeout=timeout_secs,
         )
         response_data = json.loads(proc.stdout)
         if response_data.get("status") != "SUCCESS":
@@ -332,10 +366,23 @@ def main() -> int:
         lines.append(f"[AGY_DENIED] agy no terminó la tarea: "
                      f"{'acciones denegadas: ' + actions if denied else 'respuesta vacía'}.")
         code = EXIT_DENIED
+    else:
+        status, reason = parse_status(response_text)
+        if status == "INCOMPLETO":
+            # agy may stop on a blocked action and explain it in prose, with no denied_actions.
+            lines.append(f"[AGY_INCOMPLETE] agy dice que no terminó la tarea: {reason or 'sin motivo'}.")
+            code = EXIT_DENIED
+        elif status is None:
+            lines.append("[AGY_WARNING] la respuesta no trae la línea ESTADO; revisa si terminó la tarea.")
+    shown = response_text
+    if len(response_text) > MAX_PRINT_CHARS:
+        shown = short_view(response_text)
+        lines.append(f"[AGY_TRUNCATED] respuesta de {len(response_text)} caracteres; aquí solo el resumen. "
+                     f"Completa en {log_base}.response.md")
     lines.append(f"[AGY_LOG] {log_base}.*")
 
     summary = "\n".join(lines)
-    print(response_text + ("\n\n---\n" if response_text else "") + summary)
+    print(shown + ("\n\n---\n" if shown else "") + summary)
 
     try:
         log_base.with_suffix(".response.md").write_text(
