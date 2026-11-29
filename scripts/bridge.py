@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from datetime import datetime
 
 # La consola de Windows suele ser cp1252 y las respuestas de agy traen flechas y
@@ -27,10 +28,15 @@ for _stream in (sys.stdout, sys.stderr):
 WINDOWS_AGY_PATH = pathlib.Path(os.environ.get("LOCALAPPDATA", "")) / "agy" / "bin" / "agy.exe"
 AGY_BIN = shutil.which("agy") or (str(WINDOWS_AGY_PATH) if WINDOWS_AGY_PATH.exists() else "agy")
 
-MODEL = "gemini-3.7-flash-high"
+# Default model and effort; override with --model/--effort or AGY_BRIDGE_MODEL/AGY_BRIDGE_EFFORT.
+# Always passed to agy explicitly: agy has no setting for its headless default model,
+# which may be an expensive one.
+DEFAULT_MODEL = os.environ.get("AGY_BRIDGE_MODEL") or "gemini-4-hydrogen"
+DEFAULT_EFFORT = os.environ.get("AGY_BRIDGE_EFFORT") or "high"
+EFFORTS = ("low", "medium", "high", "xhigh", "max")
 TIMEOUT_SECS = 1380
 
-VALUE_FLAGS = ("--thread", "--id", "--project")
+VALUE_FLAGS = ("--thread", "--id", "--project", "--model", "--effort", "--brief-file")
 BARE_FLAGS = ("--continue", "--list")
 
 STATE_DIR = None  # se fija en main() a partir del proyecto
@@ -83,13 +89,14 @@ def load_thread_state(thread: str) -> dict:
         return {}
 
 
-def save_thread_state(thread: str, conversation_id: str, input_tokens: int) -> None:
+def save_thread_state(thread: str, conversation_id: str, usage: dict) -> None:
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     target = STATE_DIR / f"{thread}.json"
     temp = STATE_DIR / f"{thread}.json.tmp.{os.getpid()}"
     payload = {
         "conversation_id": conversation_id,
-        "input_tokens": input_tokens,
+        "input_tokens": usage.get("input_tokens", 0),  # kept for --list and older readers
+        "usage": usage,  # cumulative for the whole conversation, as agy reports it
         "updated_at": datetime.now().isoformat(timespec="seconds"),
     }
     try:
@@ -131,6 +138,8 @@ def main() -> int:
     should_continue = False
     wants_list = False
     raw_project = None
+    model, effort, explicit_effort = DEFAULT_MODEL, DEFAULT_EFFORT, False
+    brief_file = None
     prompt_args = []
 
     i = 0
@@ -142,24 +151,29 @@ def main() -> int:
         elif arg == "--list":
             wants_list = True
             i += 1
-        elif arg in VALUE_FLAGS and i + 1 < len(args):
-            value = args[i + 1]
-            if arg == "--thread":
-                raw_thread, explicit_thread = value, True
-            elif arg == "--id":
-                explicit_id = value
+        elif (arg in VALUE_FLAGS and i + 1 < len(args)) or \
+                arg.startswith(tuple(f"{flag}=" for flag in VALUE_FLAGS)):
+            if "=" in arg:
+                key, value = arg.split("=", 1)
+                i += 1
             else:
-                raw_project = value
-            i += 2
-        elif arg.startswith(tuple(f"{flag}=" for flag in VALUE_FLAGS)):
-            key, value = arg.split("=", 1)
+                key, value = arg, args[i + 1]
+                i += 2
             if key == "--thread":
                 raw_thread, explicit_thread = value, True
             elif key == "--id":
                 explicit_id = value
+            elif key == "--model":
+                model = value.strip()
+            elif key == "--effort":
+                effort, explicit_effort = value.strip().lower(), True
+            elif key == "--brief-file":
+                brief_file = value
             else:
                 raw_project = value
-            i += 1
+        elif arg in VALUE_FLAGS:
+            print(f"Error: falta el valor de '{arg}'.", file=sys.stderr)
+            return 2
         elif arg.startswith("--"):
             # Sin esto, un flag mal escrito se colaria dentro del prompt y se
             # enviaria a agy como texto, en silencio.
@@ -179,12 +193,33 @@ def main() -> int:
         return 2
     STATE_DIR = project / ".agy_state"
 
+    if effort not in EFFORTS:
+        print(f"Error: esfuerzo '{effort}' no válido. Opciones: {', '.join(EFFORTS)}.", file=sys.stderr)
+        return 2
+    # An id with an effort suffix (gemini-4-neon-high) already sets the effort, and agy rejects
+    # a conflicting --effort. Pass it only when the id has no suffix or the caller asked for it.
+    suffixed = model.rsplit("-", 1)[-1] in EFFORTS
+    effort_args = ["--effort", effort] if (explicit_effort or not suffixed) else []
+
     if wants_list:
         return list_threads()
 
-    prompt = " ".join(prompt_args).strip()
-    if not prompt and not sys.stdin.isatty():
-        prompt = sys.stdin.read().strip()
+    # The brief comes from --brief-file, the arguments or stdin, in that order. A file or stdin
+    # avoids the command-line length limit (about 32k characters on Windows) and keeps the
+    # brief out of process listings.
+    if brief_file:
+        if prompt_args:
+            print("Error: usa --brief-file o el texto como argumento, no ambos.", file=sys.stderr)
+            return 2
+        try:
+            prompt = pathlib.Path(brief_file).expanduser().read_text(encoding="utf-8-sig").strip()
+        except OSError as exc:
+            print(f"Error: no se pudo leer el brief '{brief_file}': {exc}", file=sys.stderr)
+            return 2
+    else:
+        prompt = " ".join(prompt_args).strip()
+        if not prompt and not sys.stdin.isatty():
+            prompt = sys.stdin.read().strip()
     if not prompt:
         print("Error: Se requiere una instrucción.", file=sys.stderr)
         return 2
@@ -192,30 +227,28 @@ def main() -> int:
     thread = sanitize_thread_name(raw_thread)
     is_ephemeral = bool(explicit_id and not explicit_thread)
 
+    # agy reports usage cumulated over the whole conversation. The per-call delta
+    # needs the totals saved after the previous call, which only exist when resuming the
+    # conversation stored for this thread; otherwise the baseline is unknown (None).
+    baseline = None
     if is_ephemeral:
-        previous_input_tokens = 0
         target_conversation_id = (explicit_id or "").strip()
         is_resumed = True
     else:
         state = load_thread_state(thread)
         saved_id = (state.get("conversation_id") or "").strip()
-        try:
-            previous_input_tokens = int(state.get("input_tokens") or 0)
-        except (ValueError, TypeError):
-            previous_input_tokens = 0
         target_conversation_id, is_resumed = None, False
         if explicit_id:
             target_conversation_id, is_resumed = explicit_id.strip(), True
-            if target_conversation_id != saved_id:
-                previous_input_tokens = 0
         elif should_continue:
             if saved_id:
                 target_conversation_id, is_resumed = saved_id, True
             else:
                 print(f"[AGY_WARNING] hilo '{thread}' sin ID previo; se abre conversación nueva")
-                previous_input_tokens = 0
-        else:
-            previous_input_tokens = 0
+        if not is_resumed:
+            baseline = {}  # new conversation: everything is new
+        elif target_conversation_id == saved_id and isinstance(state.get("usage"), dict):
+            baseline = state["usage"]
 
     # Solo informa. En headless nadie aprueba nada, asi que sin hook agy corre
     # con permisos totales; quien invoca decide si eso es aceptable aqui.
@@ -225,8 +258,10 @@ def main() -> int:
               "agy correrá sin hook, sin clasificador y sin captura previa.", file=sys.stderr)
 
     cmd = [
-        AGY_BIN, "-p", prompt,
-        "--model", MODEL,
+        # No -p: agy reads the prompt from stdin when -p is omitted ("-p -" would send a literal "-").
+        AGY_BIN,
+        "--model", model, *effort_args,
+        "--disable-slash-commands",  # a brief starting with "/" would otherwise run a local CLI command
         "--add-dir", str(project),
         "--output-format", "json",
         "--dangerously-skip-permissions",
@@ -237,21 +272,29 @@ def main() -> int:
 
     # Un solo intento: los fallos observados son deterministas (binario ausente,
     # hook roto, error del agente) y reintentar solo gasta tiempo.
+    # Save the brief before running, so it survives a timeout or crash: when a result is wrong,
+    # the first question is whether the brief carried the right data.
+    log_dir = STATE_DIR / "bitacora"
+    log_base = f"{datetime.now():%Y%m%d_%H%M%S}_{os.getpid()}_{'efimero' if is_ephemeral else thread}"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / f"{log_base}.brief.md").write_text(prompt + "\n", encoding="utf-8")
+    except OSError:
+        pass
+
     response_data, error_message = None, ""
     proc = None
+    # Measured here: agy's duration_seconds is the time since the conversation started.
+    started = time.monotonic()
     try:
         proc = subprocess.run(
             cmd, cwd=str(project), capture_output=True, text=True,
             encoding="utf-8", errors="replace",
-            stdin=subprocess.DEVNULL, timeout=TIMEOUT_SECS,
+            input=prompt, timeout=TIMEOUT_SECS,
         )
         if proc.stdout:
             try:
-                log_dir = STATE_DIR / "bitacora"
-                log_dir.mkdir(parents=True, exist_ok=True)
-                tag = "efimero" if is_ephemeral else thread
-                stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-                (log_dir / f"{stamp}_{tag}.json").write_text(proc.stdout, encoding="utf-8")
+                (log_dir / f"{log_base}.json").write_text(proc.stdout, encoding="utf-8")
             except OSError:
                 pass
         response_data = json.loads(proc.stdout)
@@ -263,34 +306,56 @@ def main() -> int:
         error_message = (proc.stderr or proc.stdout if proc else "") or "Salida no JSON"
     except (FileNotFoundError, OSError) as exc:
         error_message = f"No se pudo invocar el ejecutable '{AGY_BIN}': {exc}"
+    elapsed = time.monotonic() - started
+
+    data = response_data or {}
+    usage = {key: int(value) for key, value in (data.get("usage") or {}).items()
+             if isinstance(value, (int, float))}
+    final_conversation_id = data.get("conversation_id") or target_conversation_id or ""
+    # Save the thread even after a failure or denial, so --continue can pick the conversation up.
+    if not is_ephemeral and final_conversation_id:
+        save_thread_state(thread, final_conversation_id, usage)
 
     if not response_data or response_data.get("status") != "SUCCESS":
         print(f"\n[AGY_FAILED] agy no completó la tarea.\nDetalle: {error_message.strip()[:300]}")
         return 1
 
-    print(response_data.get("response", ""))
+    response_text = response_data.get("response") or ""
+    denied = response_data.get("denied_actions") or []
+    print(response_text)
 
-    stats = (response_data.get("stats") or response_data.get("usage")
-             or response_data.get("metadata", {}).get("usage") or {})
-    input_tokens = int(stats.get("input_tokens") or stats.get("prompt_tokens") or 0)
-    output_tokens = int(stats.get("output_tokens") or stats.get("completion_tokens") or 0)
-    total_tokens = int(stats.get("total_tokens") or (input_tokens + output_tokens))
-    cached_tokens = int(stats.get("cache_read_tokens") or stats.get("cached_content_token_count")
-                        or response_data.get("cache_read_tokens") or 0)
+    if not is_ephemeral and not final_conversation_id:
+        print(f"[AGY_WARNING] respuesta sin conversation_id; el hilo '{thread}' no quedó fijado")
 
-    final_conversation_id = response_data.get("conversation_id") or target_conversation_id or ""
-    if not is_ephemeral:
-        save_thread_state(thread, final_conversation_id, input_tokens)
-        if not final_conversation_id:
-            print(f"[AGY_WARNING] respuesta sin conversation_id; el hilo '{thread}' no quedó fijado")
+    def fmt_delta(key):
+        if baseline is None:
+            return "n/d"
+        try:
+            previous = float(baseline.get(key) or 0)
+        except (TypeError, ValueError):
+            return "n/d"
+        return f"{max(usage.get(key, 0) - previous, 0):.0f}"
 
     print("\n---")
     print(f"[AGY_THREAD] hilo: {'(efimero)' if is_ephemeral else thread} | "
           f"id: {final_conversation_id or '(sin id)'} | "
-          f"modo: {'retomado' if is_resumed else 'nuevo'}")
-    print(f"[AGY_METRICS] Input: {input_tokens} | Output: {output_tokens} | Total: {total_tokens}")
-    print(f"[AGY_DELTA] Input nuevo: {max(input_tokens - previous_input_tokens, 0)} | "
-          f"Output: {output_tokens} | Cache leido: {cached_tokens}")
+          f"modo: {'retomado' if is_resumed else 'nuevo'} | "
+          f"modelo: {model}{' ' + effort_args[1] if effort_args else ''}")
+    print(f"[AGY_METRICS] (acumulado de la conversación) Input: {usage.get('input_tokens', 0)} | "
+          f"Output: {usage.get('output_tokens', 0)} | Total: {usage.get('total_tokens', 0)} | "
+          f"Cache leído: {usage.get('cache_read_tokens', 0)}")
+    print(f"[AGY_DELTA] (esta llamada) Input: {fmt_delta('input_tokens')} | "
+          f"Output: {fmt_delta('output_tokens')} | Thinking: {fmt_delta('thinking_tokens')} | "
+          f"Cache leído: {fmt_delta('cache_read_tokens')} | Tiempo: {elapsed:.0f}s")
+
+    # In headless mode agy auto-denies anything that needs approval, cancels the turn and still
+    # reports SUCCESS with exit code 0. That is not a finished task.
+    if denied or not response_text.strip():
+        actions = ", ".join(str(d.get("action", d)) if isinstance(d, dict) else str(d) for d in denied)
+        print(f"[AGY_DENIED] agy no terminó la tarea: "
+              f"{'acciones denegadas: ' + actions if denied else 'respuesta vacía'}. "
+              f"Revisa la bitácora y decide si relanzar con otro enfoque.")
+        return 1
     return 0
 
 

@@ -39,7 +39,8 @@ guardián se distribuye aparte de este repositorio.
 | Señal | Significado |
 |---|---|
 | `[AGY_THREAD]` | Hilo, ID y si fue nuevo o retomado |
-| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. Con `--continue` el `Input` reenvía la conversación entera; el `[AGY_DELTA]` aísla lo nuevo |
+| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. `[AGY_METRICS]` es el acumulado de la conversación; `[AGY_DELTA]` es lo de esta llamada (`n/d` si no hay registro previo del hilo) |
 | `[AGY_WARNING]` | El hilo no quedó fijado |
 | `[AGY_NO_GUARDIAN]` | No hay hook: `agy` corre sin freno |
 | `[AGY_FAILED]` | No completó la tarea |
+| `[AGY_DENIED]` | Acción denegada o respuesta vacía, aunque `agy` reporte SUCCESS |

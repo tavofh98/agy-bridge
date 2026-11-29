@@ -16,7 +16,7 @@ cuesta más que hacer la tarea, hazla tú.
 ## Invocación
 
 ```bash
-python ${CLAUDE_SKILL_DIR}/scripts/bridge.py "<instrucción>"
+python ${CLAUDE_SKILL_DIR}/scripts/bridge.py --brief-file <ruta/brief.md>
 ```
 
 | Qué | Bandera |
@@ -26,17 +26,22 @@ python ${CLAUDE_SKILL_DIR}/scripts/bridge.py "<instrucción>"
 | Retomar por ID de conversación | `--id <uuid>` |
 | Ver los hilos del proyecto | `--list` |
 | Trabajar sobre otro proyecto | `--project <ruta>` |
+| Leer el brief de un archivo | `--brief-file <ruta>` |
+| Otro modelo (por defecto `gemini-4-hydrogen`) | `--model <id>` (lista: `agy models`) |
+| Otro esfuerzo (por defecto `high`) | `--effort low\|medium\|high\|xhigh\|max` |
+
+El modelo y el esfuerzo por defecto se cambian con las variables `AGY_BRIDGE_MODEL` y
+`AGY_BRIDGE_EFFORT`. Un id con sufijo (`gemini-4-neon-high`) ya fija el esfuerzo.
 
 Sin `--project`, el proyecto es el **directorio actual**: es lo que se declara a `agy` como
 workspace y donde se guarda el estado. Las rutas de la instrucción se resuelven desde ahí. Una
 opción desconocida da error y salida 2, en vez de colarse como texto del brief.
 
-Para instrucciones largas o con datos, redirige la entrada estándar desde un archivo. `cat`
-no existe en todas las shells de Windows:
-
-```bash
-python ${CLAUDE_SKILL_DIR}/scripts/bridge.py --thread analisis < brief.txt
-```
+Escribe el brief en un archivo y pásalo con `--brief-file` (o redirige la entrada estándar con
+`< brief.md`). El bridge se lo entrega a `agy` por la entrada estándar: no hay límite de largo de
+línea de comandos (unos 32 000 caracteres en Windows) y el brief no aparece en la lista de
+procesos. Cada llamada guarda en `.agy_state/bitacora/` el brief (`*.brief.md`) junto a la
+respuesta (`*.json`).
 
 ## Riesgo: agy corre sin supervisión
 
@@ -97,10 +102,11 @@ después abre tú el artefacto y juzga si sostiene el argumento.
 | Señal | Significado |
 |---|---|
 | `[AGY_THREAD]` | Hilo, ID y si fue nuevo o retomado |
-| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. Con `--continue` el `Input` reenvía la conversación entera; el `[AGY_DELTA]` aísla lo nuevo |
+| `[AGY_METRICS]` / `[AGY_DELTA]` | Consumo. `[AGY_METRICS]` es el acumulado de la conversación; `[AGY_DELTA]` es lo de esta llamada (`n/d` si no hay registro previo del hilo) |
 | `[AGY_WARNING]` | El hilo no quedó fijado |
 | `[AGY_NO_GUARDIAN]` | No hay hook que frene a `agy`. Es un aviso, no un error |
 | `[AGY_FAILED]` + salida 1 | No completó la tarea |
+| `[AGY_DENIED]` + salida 1 | `agy` dijo SUCCESS pero denegó una acción o devolvió respuesta vacía: la tarea no está hecha |
 
 Ante `[AGY_FAILED]`, haz el trabajo tú mismo y dile al usuario que `agy` falló y por qué. Los
 fallos son deterministas, así que reintentar por delegación repite el mismo resultado. La
