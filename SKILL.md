@@ -51,8 +51,17 @@ cinco líneas con la respuesta directa, y después el detalle. No hace falta ped
 python ${CLAUDE_SKILL_DIR}/scripts/bridge.py --brief-file <ruta/brief.md>
 ```
 
-- Modelo: `gemini-4-hydrogen` por defecto, para lo procedimental. Para verificar o criticar algo
-  importante, `--model gemini-4-neon`.
+- Modelo: el que pida el usuario (`--model <id>`). Si no pide ninguno, elige uno de tu nivel o
+  inferior, nunca uno más capaz que tú: quien escribe el brief limita lo que el otro puede
+  aportar. Equivalencia aproximada:
+
+  | Gemini | Equivale a |
+  |---|---|
+  | `gemini-4-hydrogen` (por defecto) | Sonnet |
+  | `gemini-4-neon` | Opus |
+
+  Si eres Sonnet o Haiku, usa Hydrogen. Si eres Opus, puedes usar Neon cuando la tarea lo
+  justifique.
 - `--thread <nombre>` separa líneas de trabajo y `--continue` sigue el hilo. Abre uno nuevo si
   cambia la naturaleza del trabajo.
 - `--timeout <min>` (por defecto 20). Una verificación que necesita más de 15 minutos suele ser
