@@ -34,11 +34,12 @@ AGY_BIN = shutil.which("agy") or (str(WINDOWS_AGY_PATH) if WINDOWS_AGY_PATH.exis
 # which may be an expensive one.
 DEFAULT_MODEL = os.environ.get("AGY_BRIDGE_MODEL") or "gemini-4-hydrogen"
 DEFAULT_EFFORT = os.environ.get("AGY_BRIDGE_EFFORT") or "high"
-DEFAULT_PERMISSIONS = os.environ.get("AGY_BRIDGE_PERMISSIONS") or "skip"
+DEFAULT_PERMISSIONS = os.environ.get("AGY_BRIDGE_PERMISSIONS") or "auto"
 DEFAULT_LOG_MODE = os.environ.get("AGY_BRIDGE_LOG_MODE") or "user"
 LOG_KEEP = int(os.environ.get("AGY_BRIDGE_LOG_KEEP") or 50)  # calls kept per project
+DEFAULT_TIMEOUT_MIN = os.environ.get("AGY_BRIDGE_TIMEOUT") or "20"
 EFFORTS = ("low", "medium", "high", "xhigh", "max")
-TIMEOUT_SECS = 1380  # a bit above agy's own --print-timeout of 20 minutes
+EXIT_FAILED, EXIT_DENIED = 1, 3
 
 
 def state_root() -> pathlib.Path:
@@ -159,6 +160,8 @@ def parse_args(argv):
     parser.add_argument("--permissions", choices=("skip", "auto"), default=DEFAULT_PERMISSIONS,
                         help="skip: --dangerously-skip-permissions; auto: agy Auto mode, approvals "
                              f"are auto-denied (default: {DEFAULT_PERMISSIONS})")
+    parser.add_argument("--timeout", default=DEFAULT_TIMEOUT_MIN,
+                        help=f"minutes before agy is stopped (default: {DEFAULT_TIMEOUT_MIN})")
     parser.add_argument("--log-mode", choices=("user", "developer"), default=DEFAULT_LOG_MODE,
                         help="user: brief and answer; developer: also raw JSON and stderr "
                              f"(default: {DEFAULT_LOG_MODE})")
@@ -174,6 +177,15 @@ def main() -> int:
         if value not in allowed:
             print(f"Error: {name}='{value}' no válido. Opciones: {', '.join(allowed)}.", file=sys.stderr)
             return 2
+    try:
+        timeout_min = int(args.timeout)
+        if timeout_min < 1:
+            raise ValueError
+    except ValueError:
+        print(f"Error: timeout '{args.timeout}' no válido; debe ser un entero de minutos >= 1.",
+              file=sys.stderr)
+        return 2
+    timeout_secs = timeout_min * 60 + 60  # margin over agy's own --print-timeout
 
     # Resolve the real path: launched through a symlinked path, agy denies writes in its workspace.
     project = pathlib.Path(args.project or os.getcwd()).expanduser().resolve()
@@ -246,7 +258,7 @@ def main() -> int:
         "--disable-slash-commands",  # a brief starting with "/" would otherwise run a local CLI command
         "--add-dir", str(project),
         "--output-format", "json",
-        "--print-timeout", "20m",
+        "--print-timeout", f"{timeout_min}m",
     ]
     if args.permissions == "skip":
         cmd.append("--dangerously-skip-permissions")
@@ -267,13 +279,13 @@ def main() -> int:
     try:
         proc = subprocess.run(
             cmd, cwd=str(project), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", input=prompt, timeout=TIMEOUT_SECS,
+            encoding="utf-8", errors="replace", input=prompt, timeout=timeout_secs,
         )
         response_data = json.loads(proc.stdout)
         if response_data.get("status") != "SUCCESS":
             error_message = response_data.get("error") or proc.stderr or proc.stdout
     except subprocess.TimeoutExpired:
-        error_message = f"Timeout ({TIMEOUT_SECS}s) excedido."
+        error_message = f"Timeout de {timeout_min} min excedido."
     except (json.JSONDecodeError, TypeError):
         error_message = (proc.stderr or proc.stdout if proc else "") or "Salida no JSON"
     except OSError as exc:
@@ -312,14 +324,14 @@ def main() -> int:
     code = 0
     if data.get("status") != "SUCCESS":
         lines.append(f"[AGY_FAILED] agy no completó la tarea. Detalle: {error_message.strip()[:300]}")
-        code = 1
+        code = EXIT_FAILED
     elif denied or not response_text.strip():
         # In headless mode agy auto-denies anything that needs approval, cancels the turn and
         # still reports SUCCESS with exit code 0. That is not a finished task.
         actions = ", ".join(str(d.get("action", d)) if isinstance(d, dict) else str(d) for d in denied)
         lines.append(f"[AGY_DENIED] agy no terminó la tarea: "
                      f"{'acciones denegadas: ' + actions if denied else 'respuesta vacía'}.")
-        code = 1
+        code = EXIT_DENIED
     lines.append(f"[AGY_LOG] {log_base}.*")
 
     summary = "\n".join(lines)

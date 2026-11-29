@@ -35,7 +35,8 @@ python ${CLAUDE_SKILL_DIR}/scripts/bridge.py --brief-file <ruta/brief.md>
 | Trabajar sobre otro proyecto | `--project <ruta>` |
 | Otro modelo (por defecto `gemini-4-hydrogen`) | `--model <id>` (lista: `agy models`) |
 | Otro esfuerzo (por defecto `high`) | `--effort low\|medium\|high\|xhigh\|max` |
-| Permisos (por defecto `skip`) | `--permissions skip\|auto` |
+| Permisos (por defecto `auto`) | `--permissions auto\|skip` |
+| Límite de tiempo en minutos (por defecto 20) | `--timeout <min>` |
 | Bitácora completa (por defecto `user`) | `--log-mode developer` |
 
 Sin `--project`, el proyecto es el directorio actual: es el workspace de `agy` y las rutas del
@@ -48,10 +49,13 @@ máquina se fijan con `AGY_BRIDGE_MODEL`, `AGY_BRIDGE_EFFORT`, `AGY_BRIDGE_PERMI
 
 ## Permisos
 
-- `skip` pasa `--dangerously-skip-permissions`: `agy` actúa sin pedir permiso y sin sandbox. El
-  único freno sería un hook `PreToolUse` de Antigravity; `[AGY_NO_GUARDIAN]` avisa si no hay.
-- `auto` usa el modo Auto de `agy`: decide solo lo seguro y, como en headless nadie aprueba,
-  deniega el resto y corta el turno. El bridge lo reporta como `[AGY_DENIED]`.
+- `auto` (por defecto) usa el modo Auto de `agy`: decide solo lo seguro y, como en headless nadie
+  aprueba, deniega el resto y cancela el turno entero. El bridge lo reporta como `[AGY_DENIED]`
+  con salida 3. Para no perder trabajo, di en el brief qué puede tocar: escribir dentro del
+  proyecto sí, nada fuera.
+- `skip` pasa `--dangerously-skip-permissions`: `agy` actúa sin pedir permiso y sin sandbox. Solo
+  si el usuario lo pide. El único freno sería un hook `PreToolUse` de Antigravity;
+  `[AGY_NO_GUARDIAN]` avisa si no hay.
 
 En cualquiera de los dos, declara **solo lectura** en tareas de análisis u opinión, y confirma
 con el usuario antes de delegar algo destructivo.
@@ -112,7 +116,7 @@ reproducirlo o corregirlo sin rehacer todo.
 | `[AGY_WARNING]` | El hilo no quedó fijado o no tenía ID previo |
 | `[AGY_NO_GUARDIAN]` | Modo `skip` sin hook que frene a `agy`. Aviso, no error |
 | `[AGY_FAILED]` + salida 1 | `agy` falló (error, timeout, binario ausente) |
-| `[AGY_DENIED]` + salida 1 | `agy` denegó una acción o devolvió respuesta vacía: la tarea no está hecha |
+| `[AGY_DENIED]` + salida 3 | `agy` denegó una acción o devolvió respuesta vacía: la tarea no está hecha |
 
 Ante `[AGY_FAILED]` o `[AGY_DENIED]`, mira el detalle y la bitácora. Si la causa es el brief o
 los permisos, corrígela y relanza una vez; si no, haz el trabajo tú y dile al usuario qué pasó.
