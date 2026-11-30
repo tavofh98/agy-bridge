@@ -1,5 +1,9 @@
 # agy-bridge
 
+> **Obsoleto.** Reemplazado por el plugin
+> [gemini-bridge](https://github.com/tavofh98/gemini-bridge) (servidor MCP + skill). Este repo
+> queda archivado como historial.
+
 Skill de Claude Code para comunicar a Claude con el CLI de Antigravity (`agy`, modelos Gemini):
 delegar tareas o pedir la opinión de otra familia de modelos. Funciona en Linux y Windows
 (Python 3.8+).
